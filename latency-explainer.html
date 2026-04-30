@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Latency Amplification Loop</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;700;800&display=swap');
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #0a0a0f;
+    --surface: #111118;
+    --border: #1e1e2e;
+    --text: #e2e2f0;
+    --muted: #6b6b8a;
+    --red: #ff4455;
+    --orange: #ff8c42;
+    --yellow: #ffd166;
+    --green: #06d6a0;
+    --blue: #4cc9f0;
+    --purple: #7b5ea7;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Syne', sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 20px;
+    overflow-x: hidden;
+  }
+
+  .grain {
+    position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+    opacity: 0.4;
+  }
+
+  .wrapper {
+    position: relative; z-index: 1;
+    width: 100%; max-width: 820px;
+  }
+
+  .label-tag {
+    font-family: 'Space Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 0.2em;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }
+
+  h1 {
+    font-size: clamp(22px, 4vw, 36px);
+    font-weight: 800;
+    line-height: 1.1;
+    margin-bottom: 6px;
+  }
+
+  h1 span { color: var(--red); }
+
+  .subtitle {
+    color: var(--muted);
+    font-size: 14px;
+    margin-bottom: 48px;
+    font-family: 'Space Mono', monospace;
+  }
+
+  /* LOOP DIAGRAM */
+  .loop-container {
+    position: relative;
+    width: 100%;
+    height: 420px;
+    margin-bottom: 48px;
+  }
+
+  .loop-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .node {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    width: 148px;
+    background: var(--surface);
+    transition: border-color 0.3s, box-shadow 0.3s;
+    cursor: default;
+  }
+
+  .node.active {
+    box-shadow: 0 0 24px var(--node-color, var(--red))44;
+    border-color: var(--node-color, var(--red));
+  }
+
+  .node-icon {
+    font-size: 22px;
+    margin-bottom: 6px;
+  }
+
+  .node-title {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    margin-bottom: 3px;
+  }
+
+  .node-sub {
+    font-size: 10px;
+    color: var(--muted);
+    font-family: 'Space Mono', monospace;
+    line-height: 1.4;
+  }
+
+  /* positions: pentagon layout */
+  /* top center */
+  #n1 { top: 10px; left: 50%; transform: translateX(-50%); --node-color: var(--yellow); }
+  /* right */
+  #n2 { top: 38%; right: 0; --node-color: var(--orange); }
+  /* bottom right */
+  #n3 { bottom: 10px; right: 8%; --node-color: var(--red); }
+  /* bottom left */
+  #n4 { bottom: 10px; left: 8%; --node-color: var(--purple); }
+  /* left */
+  #n5 { top: 38%; left: 0; --node-color: var(--blue); }
+
+  /* center label */
+  .center-label {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .center-label .big {
+    font-size: 11px;
+    font-family: 'Space Mono', monospace;
+    color: var(--muted);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .center-label .danger {
+    font-size: 20px;
+    font-weight: 800;
+    color: var(--red);
+    animation: pulse 1.5s ease-in-out infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  /* arrows animated along path */
+  .arrow-dot {
+    fill: var(--dot-color, var(--red));
+    filter: drop-shadow(0 0 4px var(--dot-color, var(--red)));
+  }
+
+  /* TIMELINE BAR SECTION */
+  .section-title {
+    font-size: 12px;
+    font-family: 'Space Mono', monospace;
+    letter-spacing: 0.15em;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 16px;
+  }
+
+  .timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 48px;
+  }
+
+  .tl-row {
+    display: grid;
+    grid-template-columns: 120px 1fr 60px;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .tl-label {
+    font-size: 11px;
+    font-family: 'Space Mono', monospace;
+    color: var(--muted);
+    text-align: right;
+  }
+
+  .tl-track {
+    height: 10px;
+    background: var(--border);
+    border-radius: 99px;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .tl-fill {
+    height: 100%;
+    border-radius: 99px;
+    width: 0%;
+    transition: width 0.8s cubic-bezier(0.25, 1, 0.5, 1);
+  }
+
+  .tl-val {
+    font-size: 11px;
+    font-family: 'Space Mono', monospace;
+    color: var(--text);
+    text-align: right;
+  }
+
+  /* BOTTOM CARDS */
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+    margin-bottom: 32px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: var(--accent, var(--red));
+  }
+
+  .card-icon { font-size: 18px; margin-bottom: 8px; }
+  .card-title { font-size: 13px; font-weight: 700; margin-bottom: 4px; }
+  .card-desc { font-size: 11px; color: var(--muted); font-family: 'Space Mono', monospace; line-height: 1.6; }
+
+  .footer-note {
+    font-size: 11px;
+    font-family: 'Space Mono', monospace;
+    color: var(--muted);
+    text-align: center;
+    border-top: 1px solid var(--border);
+    padding-top: 20px;
+  }
+
+  /* speed control */
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 24px;
+  }
+
+  .btn {
+    font-family: 'Space Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    padding: 8px 16px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 0.2s, color 0.2s;
+  }
+
+  .btn:hover, .btn.active { border-color: var(--red); color: var(--red); }
+
+  .step-indicator {
+    font-family: 'Space Mono', monospace;
+    font-size: 11px;
+    color: var(--muted);
+    margin-left: auto;
+  }
+
+  .step-desc {
+    min-height: 36px;
+    font-size: 13px;
+    color: var(--text);
+    margin-bottom: 24px;
+    padding: 10px 14px;
+    background: var(--surface);
+    border-left: 2px solid var(--red);
+    border-radius: 0 8px 8px 0;
+    font-family: 'Space Mono', monospace;
+    line-height: 1.5;
+    transition: opacity 0.3s;
+  }
+</style>
+</head>
+<body>
+<div class="grain"></div>
+<div class="wrapper">
+
+  <div class="label-tag">System Behavior Under Load</div>
+  <h1>The <span>Latency</span> Amplification Loop</h1>
+  <p class="subtitle">// what really happens when payday hits your backend</p>
+
+  <!-- LOOP DIAGRAM -->
+  <div class="loop-container">
+    <svg class="loop-svg" id="loopSvg" viewBox="0 0 820 420" preserveAspectRatio="xMidYMid meet">
+      <!-- paths between nodes (pentagon: n1 top, n2 right, n3 bot-right, n4 bot-left, n5 left) -->
+      <!-- n1->n2, n2->n3, n3->n4, n4->n5, n5->n1 -->
+      <path id="p12" d="" fill="none" stroke="#1e1e2e" stroke-width="2"/>
+      <path id="p23" d="" fill="none" stroke="#1e1e2e" stroke-width="2"/>
+      <path id="p34" d="" fill="none" stroke="#1e1e2e" stroke-width="2"/>
+      <path id="p45" d="" fill="none" stroke="#1e1e2e" stroke-width="2"/>
+      <path id="p51" d="" fill="none" stroke="#1e1e2e" stroke-width="2"/>
+
+      <!-- animated dots -->
+      <circle id="dot12" r="6" class="arrow-dot" style="--dot-color: #ffd166" visibility="hidden"/>
+      <circle id="dot23" r="6" class="arrow-dot" style="--dot-color: #ff8c42" visibility="hidden"/>
+      <circle id="dot34" r="6" class="arrow-dot" style="--dot-color: #ff4455" visibility="hidden"/>
+      <circle id="dot45" r="6" class="arrow-dot" style="--dot-color: #7b5ea7" visibility="hidden"/>
+      <circle id="dot51" r="6" class="arrow-dot" style="--dot-color: #4cc9f0" visibility="hidden"/>
+    </svg>
+
+    <!-- Nodes -->
+    <div class="node" id="n1">
+      <div class="node-icon">⏱</div>
+      <div class="node-title">Latency Spikes</div>
+      <div class="node-sub">response time creeps up</div>
+    </div>
+    <div class="node" id="n2">
+      <div class="node-icon">⏳</div>
+      <div class="node-title">Timeouts Increase</div>
+      <div class="node-sub">requests start failing</div>
+    </div>
+    <div class="node" id="n3">
+      <div class="node-icon">🔁</div>
+      <div class="node-title">Clients Retry</div>
+      <div class="node-sub">all at once, no backoff</div>
+    </div>
+    <div class="node" id="n4">
+      <div class="node-icon">📈</div>
+      <div class="node-title">Load Explodes</div>
+      <div class="node-sub">2x requests, same resources</div>
+    </div>
+    <div class="node" id="n5">
+      <div class="node-icon">🧱</div>
+      <div class="node-title">Resources Saturate</div>
+      <div class="node-sub">DB, CPU, threads maxed</div>
+    </div>
+
+    <div class="center-label">
+      <div class="big">the loop</div>
+      <div class="danger" id="centerDanger">SPINNING</div>
+    </div>
+  </div>
+
+  <!-- Step description -->
+  <div class="step-desc" id="stepDesc">Watch the loop spin. Each step makes the next one worse.</div>
+
+  <!-- Controls -->
+  <div class="controls">
+    <button class="btn" id="btnPlay">Pause</button>
+    <button class="btn" id="btnReset">Reset</button>
+    <div class="step-indicator" id="stepIndicator">step 1 / 5</div>
+  </div>
+
+  <!-- TIMELINE -->
+  <div class="section-title">// latency growth over time — normal day vs payday</div>
+  <div class="timeline" id="timeline"></div>
+
+  <!-- CARDS -->
+  <div class="section-title">// what breaks first</div>
+  <div class="cards">
+    <div class="card" style="--accent: #ffd166">
+      <div class="card-icon">🔁</div>
+      <div class="card-title">Retry Without Backoff</div>
+      <div class="card-desc">Every failed request fires again instantly. 100k clients retrying at once = 200k requests. Not a fix. Fuel.</div>
+    </div>
+    <div class="card" style="--accent: #ff8c42">
+      <div class="card-icon">🔗</div>
+      <div class="card-title">Synchronous Chains</div>
+      <div class="card-desc">Service A waits for B waits for C. One slow link freezes the whole chain upstream.</div>
+    </div>
+    <div class="card" style="--accent: #ff4455">
+      <div class="card-icon">🗃</div>
+      <div class="card-title">Shared DB Bottleneck</div>
+      <div class="card-desc">Transfers and balance checks queue at the same point. Critical and trivial requests treated equally.</div>
+    </div>
+    <div class="card" style="--accent: #4cc9f0">
+      <div class="card-icon">⚖️</div>
+      <div class="card-title">No Admission Control</div>
+      <div class="card-desc">System accepts everything it receives. No rate limit at the door. Overwhelm is guaranteed.</div>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    The system never crashed. It just became useless. That's the dangerous part.
+  </div>
+
+</div>
+
+<script>
+// ---- Node centers (in 820x420 viewBox) ----
+const nodes = {
+  n1: { x: 410, y: 55 },
+  n2: { x: 700, y: 180 },
+  n3: { x: 590, y: 370 },
+  n4: { x: 230, y: 370 },
+  n5: { x: 120, y: 180 },
+};
+
+const edges = [
+  { id: 'p12', dot: 'dot12', from: 'n1', to: 'n2', color: '#ffd166' },
+  { id: 'p23', dot: 'dot23', from: 'n2', to: 'n3', color: '#ff8c42' },
+  { id: 'p34', dot: 'dot34', from: 'n3', to: 'n4', color: '#ff4455' },
+  { id: 'p45', dot: 'dot45', from: 'n4', to: 'n5', color: '#7b5ea7' },
+  { id: 'p51', dot: 'dot51', from: 'n5', to: 'n1', color: '#4cc9f0' },
+];
+
+const steps = [
+  { node: 'n1', desc: 'Latency spikes — just a little. A few extra milliseconds. Looks harmless.' },
+  { node: 'n2', desc: 'Timeouts start firing. Slow responses push past client timeout thresholds.' },
+  { node: 'n3', desc: 'Clients retry — all at once, no backoff. The system just got double the requests.' },
+  { node: 'n4', desc: 'Load explodes. Same resources, twice the pressure. Queues start building.' },
+  { node: 'n5', desc: 'Resources saturate. DB threads maxed, CPU pinned. And now... latency spikes again.' },
+];
+
+// Draw straight paths
+function drawPaths() {
+  edges.forEach(e => {
+    const f = nodes[e.from], t = nodes[e.to];
+    const dx = t.x - f.x, dy = t.y - f.y;
+    const len = Math.sqrt(dx*dx + dy*dy);
+    const pad = 52;
+    const sx = f.x + (dx/len)*pad, sy = f.y + (dy/len)*pad;
+    const ex = t.x - (dx/len)*pad, ey = t.y - (dy/len)*pad;
+    document.getElementById(e.id).setAttribute('d', `M${sx},${sy} L${ex},${ey}`);
+  });
+}
+
+drawPaths();
+
+// ---- Animation ----
+let currentStep = 0;
+let running = true;
+let animFrames = [];
+let dotT = [0,0,0,0,0];
+let stepStart = performance.now();
+const STEP_DUR = 1400;
+const DOT_DUR = 900;
+
+function lerp(a,b,t){ return a+(b-a)*t; }
+
+function getPathPoints(e) {
+  const f = nodes[e.from], t = nodes[e.to];
+  return { fx: f.x, fy: f.y, tx: t.x, ty: t.y };
+}
+
+function activateNode(id) {
+  document.querySelectorAll('.node').forEach(n => n.classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+}
+
+function setStepDesc(i) {
+  const el = document.getElementById('stepDesc');
+  el.style.opacity = 0;
+  setTimeout(() => {
+    el.textContent = steps[i].desc;
+    el.style.opacity = 1;
+  }, 200);
+  document.getElementById('stepIndicator').textContent = `step ${i+1} / 5`;
+}
+
+function animateDot(edgeIdx, t) {
+  const e = edges[edgeIdx];
+  const dot = document.getElementById(e.dot);
+  const {fx, fy, tx, ty} = getPathPoints(e);
+  const dx = tx-fx, dy = ty-fy, len = Math.sqrt(dx*dx+dy*dy);
+  const pad = 52;
+  const sx = fx+(dx/len)*pad, sy = fy+(dy/len)*pad;
+  const ex = tx-(dx/len)*pad, ey = ty-(dy/len)*pad;
+  const x = lerp(sx, ex, t), y = lerp(sy, ey, t);
+  dot.setAttribute('cx', x);
+  dot.setAttribute('cy', y);
+  if(t > 0 && t < 1) dot.setAttribute('visibility','visible');
+  else dot.setAttribute('visibility','hidden');
+}
+
+function tick(now) {
+  if(!running) return;
+  const elapsed = now - stepStart;
+  const stepT = Math.min(elapsed / STEP_DUR, 1);
+
+  // dot for current edge
+  const dotT_val = Math.min(elapsed / DOT_DUR, 1);
+  animateDot(currentStep, dotT_val);
+
+  if(stepT >= 1) {
+    animateDot(currentStep, 1);
+    currentStep = (currentStep+1) % 5;
+    stepStart = now;
+    activateNode(steps[currentStep].node);
+    setStepDesc(currentStep);
+    // hide all dots except current
+    edges.forEach((e,i) => {
+      if(i !== currentStep) document.getElementById(e.dot).setAttribute('visibility','hidden');
+    });
+  }
+
+  requestAnimationFrame(tick);
+}
+
+activateNode(steps[0].node);
+setStepDesc(0);
+stepStart = performance.now();
+requestAnimationFrame(tick);
+
+document.getElementById('btnPlay').addEventListener('click', function() {
+  running = !running;
+  this.textContent = running ? 'Pause' : 'Play';
+  if(running) { stepStart = performance.now(); requestAnimationFrame(tick); }
+});
+
+document.getElementById('btnReset').addEventListener('click', function() {
+  currentStep = 0;
+  stepStart = performance.now();
+  activateNode(steps[0].node);
+  setStepDesc(0);
+  edges.forEach(e => document.getElementById(e.dot).setAttribute('visibility','hidden'));
+  if(!running){ running=true; document.getElementById('btnPlay').textContent='Pause'; requestAnimationFrame(tick); }
+});
+
+// ---- Timeline bars ----
+const tlData = [
+  { label: 'Normal day', normal: 22, payday: 94, color: '#ff4455', unit: '~240ms avg', paydayVal: '~1,020ms' },
+  { label: 'RPS', normal: 15, payday: 88, color: '#ff8c42', unit: '~1.2k/s', paydayVal: '~7k/s' },
+  { label: 'DB queue', normal: 8,  payday: 97, color: '#ffd166', unit: '~12 conn', paydayVal: '~140 conn' },
+  { label: 'Error rate', normal: 2,  payday: 72, color: '#7b5ea7', unit: '~0.1%', paydayVal: '~8.4%' },
+  { label: 'Retry rate', normal: 5,  payday: 100, color: '#4cc9f0', unit: '~2%', paydayVal: '~31%' },
+];
+
+const tlEl = document.getElementById('timeline');
+tlData.forEach(d => {
+  const row = document.createElement('div');
+  row.className = 'tl-row';
+  row.innerHTML = `
+    <div class="tl-label">${d.label}</div>
+    <div class="tl-track">
+      <div class="tl-fill" style="background:${d.color}" data-normal="${d.normal}" data-payday="${d.payday}"></div>
+    </div>
+    <div class="tl-val" data-normal="${d.unit}" data-payday="${d.paydayVal}">${d.unit}</div>
+  `;
+  tlEl.appendChild(row);
+});
+
+// animate bars in on load, then toggle every 3s
+let isPayday = false;
+function setBars(pd) {
+  document.querySelectorAll('.tl-fill').forEach(el => {
+    el.style.width = (pd ? el.dataset.payday : el.dataset.normal) + '%';
+  });
+  document.querySelectorAll('.tl-val').forEach(el => {
+    el.textContent = pd ? el.dataset.payday : el.dataset.normal;
+  });
+  document.querySelector('.section-title').textContent = pd
+    ? '// payday traffic — system under stress'
+    : '// latency growth over time — normal day vs payday';
+}
+
+setTimeout(() => { setBars(false); }, 400);
+setInterval(() => { isPayday = !isPayday; setBars(isPayday); }, 3000);
+</script>
+</body>
+</html>
